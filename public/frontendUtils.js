@@ -30,6 +30,14 @@ export function buildHref(path, gameID, preserveGame = true) {
   return url.pathname + url.search;
 }
 
+export function initGameHomeLinks() {
+  const gameId = new URLSearchParams(window.location.search).get('game_id');
+  const href = buildHref('/index.html', gameId);
+  document.querySelectorAll('[data-game-home]').forEach((link) => {
+    link.href = href;
+  });
+}
+
 export function addUrlsToDefinition(str, wordMap, gameId) {
     if(!str || typeof str !== 'string' || !wordMap || typeof wordMap !== 'object') return str;
     if(!wordMap || Object.keys(wordMap).length === 0) return str;
@@ -78,3 +86,4 @@ export function initGlobalLoader() {
 
 // Run it immediately when the DOM is ready
 document.addEventListener('DOMContentLoaded', initGlobalLoader);
+document.addEventListener('DOMContentLoaded', initGameHomeLinks);

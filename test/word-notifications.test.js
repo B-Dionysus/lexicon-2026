@@ -128,6 +128,139 @@ test('first-definition conditional update compares the original definition', asy
   assert.match(request.ConditionExpression, /attribute_not_exists\(#definition\)/);
 });
 
+test('a different player defines a suggestion and introduces two more words', async (t) => {
+  const suggestion = { word_id: 'id', game_id: 'game', word: 'alpha', user_name: 'suggester', previous_word_id: 'parent', definition: '' };
+  t.mock.method(access, 'getWord', async () => ({ ...suggestion }));
+  t.mock.method(access, 'listWordsByName', async () => []);
+  t.mock.method(access, 'touchCacheSignal', async () => {});
+  t.mock.method(access, 'listWordRecipients', async () => [{ email: 'reader@example.com' }]);
+  t.mock.method(access, 'getGame', async () => ({ name: 'Example' }));
+  t.mock.method(access, 'getProfile', async (name) => {
+    assert.equal(name, 'writer');
+    return { researcher_name: 'Writer' };
+  });
+  const send = t.mock.method(wordEmail, 'send', async () => {});
+  const save = t.mock.method(access, 'defineWordWithRelated', async (existing, updates, related, claims) => {
+    assert.equal(existing.word_id, 'id');
+    assert.equal(updates.user_name, 'writer');
+    assert.deepEqual(related.map((item) => item.word), ['beta', 'gamma']);
+    assert.ok(related.every((item) => item.user_name === 'writer' && item.previous_word_id === 'id'));
+    assert.equal(updates.new_word_1_id, related[0].word_id);
+    assert.equal(updates.new_word_2_id, related[1].word_id);
+    assert.equal(claims.length, 2);
+    return { ...existing, ...updates };
+  });
+  const request = (authHeaders) => handler.handleCreateWord({ headers: authHeaders, body: JSON.stringify({
+    word_id: 'id', word: 'alpha', definition: 'A definition', new_word_1: 'Beta', new_word_2: 'Gamma'
+  }) });
+  const suggesterHeaders = { Authorization: `Bearer ${jwt.sign({ user_name: 'suggester' }, process.env.JWT_SECRET || 'dev-secret')}` };
+  assert.equal((await request(suggesterHeaders)).statusCode, 403);
+  assert.equal(save.mock.calls.length, 0);
+  const response = await request(headers);
+  assert.equal(response.statusCode, 200);
+  assert.equal(JSON.parse(response.body).word.user_name, 'writer');
+  assert.equal(send.mock.calls[0].arguments[2], 'Writer');
+  assert.equal(send.mock.calls[0].arguments[3].user_name, 'writer');
+});
+
+test('competing definers cannot overwrite the winning definition', async (t) => {
+  let stored = { word_id: 'id', game_id: 'game', word: 'alpha', user_name: 'suggester', previous_word_id: 'parent', definition: '' };
+  t.mock.method(access, 'getWord', async () => ({ ...stored }));
+  t.mock.method(access, 'updateWord', async (_id, updates, options) => {
+    if (stored.definition !== options.expectedDefinition) {
+      const error = new Error('stale'); error.name = 'ConditionalCheckFailedException'; throw error;
+    }
+    stored = { ...stored, ...updates };
+    return { ...stored };
+  });
+  t.mock.method(access, 'touchCacheSignal', async () => {});
+  t.mock.method(access, 'listWordRecipients', async () => []);
+  const other = { Authorization: `Bearer ${jwt.sign({ user_name: 'other' }, process.env.JWT_SECRET || 'dev-secret')}` };
+  const request = (authHeaders, definition) => handler.handleCreateWord({
+    headers: authHeaders, body: JSON.stringify({ word_id: 'id', word: 'alpha', definition })
+  });
+  const responses = await Promise.all([request(headers, 'First'), request(other, 'Second')]);
+  assert.deepEqual(responses.map((response) => response.statusCode), [200, 409]);
+  assert.equal(stored.user_name, 'writer');
+  assert.equal(stored.definition, 'First');
+  assert.equal((await request(other, 'Overwrite')).statusCode, 403);
+});
+
+test('first definition and related words share a conditional transaction', async () => {
+  let request;
+  const db = { transactWrite: (params) => ({ promise: async () => { request = params; } }) };
+  const data = createDataAccess({ dynamodb: db, tables: { words: 'words' } });
+  const existing = { word_id: 'parent', definition: '' };
+  const updates = { definition: 'Meaning', user_name: 'writer', new_word_1: 'beta', new_word_1_id: 'child' };
+  await data.defineWordWithRelated(existing, updates, [{ word_id: 'child', word: 'beta' }], [
+    { targetWordId: 'child', item: { word_id: 'claim' } }
+  ]);
+  assert.match(request.TransactItems[0].Update.ConditionExpression, /#definition = :previousDefinition/);
+  assert.equal(request.TransactItems[0].Update.ExpressionAttributeValues[':user_name'], 'writer');
+  assert.equal(request.TransactItems[1].Put.Item.word_id, 'claim');
+  assert.equal(request.TransactItems[2].Put.Item.word_id, 'child');
+});
+
+test('duplicate suggestions do not claim or partially define the word', async (t) => {
+  const suggestion = { word_id: 'id', game_id: 'game', word: 'alpha', user_name: 'suggester', previous_word_id: 'parent', definition: '' };
+  t.mock.method(access, 'getWord', async () => suggestion);
+  t.mock.method(access, 'listWordsByName', async (_game, name) => name === 'beta' ? [{ word_id: 'taken' }] : []);
+  const save = t.mock.method(access, 'defineWordWithRelated', async () => { throw new Error('unexpected write'); });
+  const response = await handler.handleCreateWord({ headers, body: JSON.stringify({
+    word_id: 'id', word: 'alpha', definition: 'Meaning', new_word_1: 'beta'
+  }) });
+  assert.equal(response.statusCode, 409);
+  assert.equal(save.mock.calls.length, 0);
+});
+
+test('profiles exclude unclaimed suggestions but include completed words', async (t) => {
+  t.mock.method(access, 'getProfile', async () => ({ user_name: 'writer', researcher_name: 'Writer' }));
+  t.mock.method(access, 'listWordsByUserNameAndGame', async () => [
+    { word: 'suggestion', user_name: 'writer', previous_word_id: 'parent', definition: '' },
+    { word: 'authored', user_name: 'writer', previous_word_id: 'parent', definition: 'Meaning' }
+  ]);
+  const response = await handler.handleGetProfile({ pathParameters: { user_name: 'writer' }, queryStringParameters: { game_id: 'game' } });
+  assert.deepEqual(JSON.parse(response.body).words.map((word) => word.word), ['authored']);
+});
+
+test('mock API lets a different player define suggested words and credits them', async (t) => {
+  const app = require('../src/mockApi');
+  app.locals.profiles.push(
+    { user_name: 'writer', researcher_name: 'Writer' },
+    { user_name: 'other', researcher_name: 'Other' }
+  );
+  t.after(() => {
+    for (const name of ['writer', 'other']) {
+      const index = app.locals.profiles.findIndex((profile) => profile.user_name === name);
+      if (index !== -1) app.locals.profiles.splice(index, 1);
+    }
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve())));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const post = (authHeaders, body) => fetch(`${base}/words`, {
+    method: 'POST', headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ game_id: 'local', ...body })
+  });
+  const initial = await (await post(headers, { word: 'mock-parent', definition: 'Parent', new_word_1: 'mock-child' })).json();
+  const definition = { word_id: initial.word.new_word_1_id, word: 'mock-child', definition: 'Child', new_word_1: 'mock-grandchild' };
+  const before = await (await fetch(`${base}/profiles/writer?game_id=local`)).json();
+  assert.ok(!before.words.some((word) => word.word === 'mock-child'));
+  assert.equal((await post(headers, definition)).status, 403);
+  const other = { Authorization: `Bearer ${jwt.sign({ user_name: 'other' }, process.env.JWT_SECRET || 'dev-secret')}` };
+  const response = await post(other, definition);
+  assert.equal(response.status, 200);
+  const completed = await response.json();
+  assert.equal(completed.word.user_name, 'other');
+  const after = await (await fetch(`${base}/profiles/other?game_id=local`)).json();
+  assert.ok(after.words.some((word) => word.word === 'mock-child'));
+  const grandchild = await (await fetch(`${base}/words/${completed.word.new_word_1_id}`)).json();
+  assert.equal(grandchild.word.word, 'mock-grandchild');
+  assert.equal(grandchild.word.user_name, 'other');
+  assert.equal((await post(headers, { ...definition, definition: 'Overwrite' })).status, 403);
+});
+
 test('mock API warns only for opted-in recipients in the word game', async (t) => {
   const app = require('../src/mockApi');
   app.locals.profiles.push(
