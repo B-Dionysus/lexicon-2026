@@ -114,8 +114,6 @@ Resources:
           AttributeType: S
         - AttributeName: email
           AttributeType: S
-        - AttributeName: login_uuid
-          AttributeType: S
       KeySchema:
         - AttributeName: user_name
           KeyType: HASH
