@@ -157,7 +157,7 @@ test('email login requests and verification', async (suite) => {
     assert(body.token);
     assert.strictEqual(body.profile.user_name, 'testuser');
     assert.strictEqual(clearedUserName, 'testuser');
-    assert.strictEqual(clearedUuid, '');
+    assert.strictEqual(clearedUuid, null);
   });
 
   suite.test('login link email format is valid', async () => {
