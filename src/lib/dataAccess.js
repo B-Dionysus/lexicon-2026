@@ -131,12 +131,13 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
         ':userName': userName,
         ':gameId': gameId
       },
-      ProjectionExpression: '#word_id,#word,#user_name,#definition,#created_at,#updated_at,#game_id',
+      ProjectionExpression: '#word_id,#word,#user_name,#definition,#previous_word_id,#created_at,#updated_at,#game_id',
       ExpressionAttributeNames: {
         '#word_id': 'word_id',
         '#word': 'word',
         '#user_name': 'user_name',
         '#definition': 'definition',
+        '#previous_word_id': 'previous_word_id',
         '#created_at': 'created_at',
         '#updated_at': 'updated_at',
         '#game_id': 'game_id'
@@ -157,7 +158,8 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
       TableName: tables.words,
       Key: { word_id: wordId },
       ProjectionExpression: wordProjectionExpression,
-      ExpressionAttributeNames: wordProjectionAttributeNames
+      ExpressionAttributeNames: wordProjectionAttributeNames,
+      ConsistentRead: true
     }).promise();
     return result.Item || null;
   }
@@ -294,6 +296,39 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
     return res.Attributes;
   }
 
+  async function defineWordWithRelated(existing, updates, relatedItems, nameClaims) {
+    const names = Object.fromEntries(Object.keys(updates).map((key) => [`#${key}`, key]));
+    const values = Object.fromEntries(Object.entries(updates).map(([key, value]) => [`:${key}`, value]));
+    const condition = existing.definition === undefined
+      ? 'attribute_not_exists(#definition)'
+      : '#definition = :previousDefinition';
+    if (existing.definition !== undefined) values[':previousDefinition'] = existing.definition;
+    await dynamodb.transactWrite({
+      TransactItems: [
+        {
+          Update: {
+            TableName: tables.words,
+            Key: { word_id: existing.word_id },
+            UpdateExpression: `SET ${Object.keys(updates).map((key) => `#${key} = :${key}`).join(', ')}`,
+            ConditionExpression: `attribute_exists(word_id) AND ${condition}`,
+            ExpressionAttributeNames: names,
+            ExpressionAttributeValues: values
+          }
+        },
+        ...nameClaims.map((claim) => ({
+          Put: {
+            TableName: tables.words,
+            Item: claim.item,
+            ConditionExpression: 'attribute_not_exists(word_id) OR target_word_id = :targetWordId',
+            ExpressionAttributeValues: { ':targetWordId': claim.targetWordId }
+          }
+        })),
+        ...relatedItems.map((item) => ({ Put: { TableName: tables.words, Item: item } }))
+      ]
+    }).promise();
+    return { ...existing, ...updates };
+  }
+
   async function updateProfile(userName, updates) {
     const setKeys = Object.keys(updates).filter(key => updates[key] !== undefined);
     const removeKeys = Object.keys(updates).filter(key => updates[key] === undefined);
@@ -384,6 +419,7 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
     advanceRound,
     createWordWithRelated,
     updateWord,
+    defineWordWithRelated,
     updateProfile,
     getResearcher,
     getResearchersByGame,

@@ -50,6 +50,11 @@ undefined word receives its first definition, not for later edits. If a
 notification cannot be sent, the word is saved and the submitter is warned.
 The local mock API does not send word notifications.
 
+A suggested word must be defined by a different player from the one who
+introduced it. The player who defines it is credited as its author and can
+edit the completed definition. New suggestions entered with the definition
+become available for other players to define.
+
 SES must have `lexicon@benjamindionys.us` (or its domain) verified as a sender
 in the deployment region. While SES is in the sandbox, recipients must also be
 verified; request production access to send to unverified recipients. The Lambda
@@ -133,7 +138,7 @@ This opens your browser for authentication (or displays a device code if using
 
 ### Backend (Lambda, API and tables)
 
-`./deploy.sh` deploys only the backend. It does not upload `public/`.
+`AWS_PROFILE=lexicon ./deploy.sh` deploys only the backend. It does not upload `public/`.
 
 ```bash
 AWS_PROFILE=lexicon ./deploy.sh

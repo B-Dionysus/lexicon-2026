@@ -97,15 +97,55 @@ app.post('/api/words', authMiddleware, (req, res) => {
   }
   const notify = (item) => profiles.some((profile) =>
     isMember(profile, item.game_id) && profile.email && profile.notify_word_created === true);
+  const names = [req.body.new_word_1, req.body.new_word_2].map((name) => (name || '').trim().toLowerCase());
+  const addRelated = (item) => {
+    names.forEach((name, index) => {
+      if (!name) return;
+      const related = {
+        word_id: uuidv4(), word: name, user_name: req.user.user_name, definition: '',
+        new_word_1: '', new_word_2: '', previous_word_id: item.word_id,
+        created_at: item.updated_at, updated_at: item.updated_at, game_id: item.game_id
+      };
+      item[`new_word_${index + 1}`] = name;
+      item[`new_word_${index + 1}_id`] = related.word_id;
+      words.push(related);
+    });
+  };
+  const checkRelated = (word, targetGame) => {
+    if (names.some((name) => name && name === word) || (names[0] && names[0] === names[1])) {
+      return 'The word and related words must have different names';
+    }
+    if (words.some((item) => item.game_id === targetGame && names.includes(item.word))) {
+      return 'A word with that name already exists in this game';
+    }
+    return null;
+  };
   if (req.body.word_id) {
     const existing = words.find((word) => word.word_id === req.body.word_id);
     if (!existing) return res.status(404).json({ error: 'Word not found' });
-    if (existing.user_name !== req.user.user_name) return res.status(403).json({ error: 'Forbidden' });
     const definition = req.body.definition || '';
     const firstDefinition = !existing.definition?.trim() && Boolean(definition.trim());
+    if (!definition.trim()) return res.status(400).json({ error: 'A definition is required' });
+    if (existing.definition?.trim() && existing.user_name !== req.user.user_name) return res.status(403).json({ error: 'Forbidden' });
+    if (!existing.definition?.trim() && existing.previous_word_id && existing.user_name === req.user.user_name) {
+      return res.status(403).json({ error: 'A different player must define this suggested word.' });
+    }
+    if (firstDefinition) {
+      const issue = checkRelated(existing.word, existing.game_id);
+      if (issue) return res.status(issue.startsWith('A word') ? 409 : 400).json({ error: issue });
+    }
     existing.definition = definition;
     existing.updated_at = new Date().toISOString();
+    if (firstDefinition) {
+      existing.user_name = req.user.user_name;
+      addRelated(existing);
+    }
     return res.json({ word: existing, ...(firstDefinition && notify(existing) && { warning: 'The word was saved, but the local mock API does not send word notifications.' }) });
+  }
+  const issue = checkRelated(wordText, gameId);
+  if (issue) return res.status(issue.startsWith('A word') ? 409 : 400).json({ error: issue });
+  if (words.some((entry) => entry.game_id === gameId && entry.word === wordText)) {
+    return res.status(409).json({ error: 'A word with that name already exists in this game' });
   }
   const item = {
     word_id: req.body.word_id || uuidv4(),
@@ -119,6 +159,7 @@ app.post('/api/words', authMiddleware, (req, res) => {
     updated_at: new Date().toISOString(),
     game_id: gameId
   };
+  addRelated(item);
   words.push(item);
   debugLog('POST /api/words created', item.word_id);
   res.json({ word: item, ...(item.definition && notify(item) && { warning: 'The word was saved, but the local mock API does not send word notifications.' }) });
@@ -180,7 +221,8 @@ app.get('/api/profiles/:user_name', (req, res) => {
     return res.status(404).json({ error: 'Profile not found' });
   }
   const gameId = normalizeGameId(req.query.game_id);
-  const authoredWords = words.filter((word) => word.user_name === profile.user_name && word.game_id === gameId);
+  const authoredWords = words.filter((word) => word.user_name === profile.user_name && word.game_id === gameId &&
+    (!word.previous_word_id || word.definition?.trim()));
   debugLog('GET /api/profiles authoredWords', authoredWords.length);
   const token = (req.get('Authorization') || '').match(/^Bearer\s+(.+)$/i);
   let user;

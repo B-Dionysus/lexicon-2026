@@ -186,18 +186,70 @@ function hasDefinition(definition) {
   return typeof definition === 'string' && definition.trim().length > 0;
 }
 
-async function saveDefinition(existing, definition) {
+function relatedWords(wordId, gameId, userName, names, now) {
+  return names.map((word) => ({
+    word_id: uuidv4(), word, user_name: userName, definition: '',
+    new_word_1: '', new_word_2: '', new_word_1_id: uuidv4(), new_word_2_id: uuidv4(),
+    previous_word_id: wordId, created_at: now, updated_at: now, game_id: gameId
+  }));
+}
+
+function wordClaims(gameId, items) {
+  return items.map(({ word, word_id }) => ({
+    targetWordId: word_id,
+    item: {
+      word_id: `__word_claim__${gameId}::${word}`,
+      word, game_id: gameId, record_type: 'word_claim', target_word_id: word_id
+    }
+  }));
+}
+
+async function saveDefinition(existing, body, user) {
+  const definition = body.definition || '';
+  if (!hasDefinition(definition)) return { error: error('A definition is required', 400) };
+  if (hasDefinition(existing.definition)) {
+    if (existing.user_name !== user.user_name) return { error: error('Forbidden', 403) };
+    return { word: await updateWord(existing.word_id, { definition, updated_at: new Date().toISOString() }), firstDefinition: false };
+  }
+  if (existing.previous_word_id && existing.user_name === user.user_name) {
+    return { error: error('A different player must define this suggested word.', 403) };
+  }
+  const names = [body.new_word_1, body.new_word_2].map((name) => (name || '').trim().toLowerCase());
+  if (names.some((name) => name && name === existing.word?.toLowerCase()) || (names[0] && names[0] === names[1])) {
+    return { error: error('The word and related words must have different names', 400) };
+  }
+  for (const name of names.filter(Boolean)) {
+    if ((await listWordsByName(existing.game_id, name)).length) {
+      return { error: error('A word with that name already exists in this game', 409) };
+    }
+  }
   const updates = { definition, updated_at: new Date().toISOString() };
-  const firstDefinition = !hasDefinition(existing.definition) && hasDefinition(definition);
-  if (!firstDefinition) return { word: await updateWord(existing.word_id, updates), firstDefinition: false };
+  updates.user_name = user.user_name;
+  const related = relatedWords(existing.word_id, existing.game_id, user.user_name, names.filter(Boolean), updates.updated_at);
+  if (names[0]) {
+    updates.new_word_1 = names[0];
+    updates.new_word_1_id = related[0].word_id;
+  }
+  if (names[1]) {
+    updates.new_word_2 = names[1];
+    updates.new_word_2_id = related[related.length - 1].word_id;
+  }
   try {
-    const word = await updateWord(existing.word_id, updates, { expectedDefinition: existing.definition });
+    const word = related.length
+      ? await dataAccess.defineWordWithRelated(existing, updates, related, wordClaims(existing.game_id, related))
+      : await updateWord(existing.word_id, updates, { expectedDefinition: existing.definition });
     return { word, firstDefinition: true };
   } catch (err) {
-    if (err.name !== 'ConditionalCheckFailedException') throw err;
+    if (err.name !== 'ConditionalCheckFailedException' && err.name !== 'TransactionCanceledException') throw err;
     const latest = await getWord(existing.word_id);
-    if (!latest || !hasDefinition(latest.definition)) throw err;
-    return { word: await updateWord(existing.word_id, updates), firstDefinition: false };
+    if (latest && hasDefinition(latest.definition) && latest.user_name === user.user_name && !related.length) {
+      return { word: await updateWord(existing.word_id, { definition, updated_at: updates.updated_at }), firstDefinition: false };
+    }
+    if (latest && hasDefinition(latest.definition)) return { error: error('This word has already been defined. Refresh the page to see it.', 409) };
+    if (err.name === 'TransactionCanceledException' && err.CancellationReasons?.some((reason) => reason.Code === 'ConditionalCheckFailed')) {
+      return { error: error('A word with that name already exists in this game', 409) };
+    }
+    throw err;
   }
 }
 
@@ -404,8 +456,8 @@ async function handleCreateWord(event) {
   if (body.word_id) {
     const existing = await getWord(body.word_id);
     if (!existing) return error('Word not found', 404);
-    if (existing.user_name !== user.user_name) return error('Forbidden', 403);
-    const result = await saveDefinition(existing, body.definition || '');
+    const result = await saveDefinition(existing, body, user);
+    if (result.error) return result.error;
     return finishWordSave(result.word, result.firstDefinition);
   }
 
@@ -423,43 +475,9 @@ async function handleCreateWord(event) {
       return error('A word with that name already exists in this game', 409);
     }
   }
-  const new_1_uuid = uuidv4();
-  const new_2_uuid = uuidv4();
-  const relatedItems = [];
-
-  if (typeof new_1 === 'string' && new_1.length > 0) {
-    relatedItems.push({
-      word_id: new_1_uuid,
-      word: new_1,
-      user_name: user.user_name,
-      definition: '',
-      new_word_1: '',
-      new_word_2: '',
-      new_word_1_id: uuidv4(),
-      new_word_2_id: uuidv4(),
-      previous_word_id: wordId,
-      created_at: now,
-      updated_at: now,
-      game_id: gameId
-    });
-  }
-
-  if (typeof new_2 === 'string' && new_2.length > 0) {
-    relatedItems.push({
-      word_id: new_2_uuid,
-      word: new_2,
-      user_name: user.user_name,
-      definition: '',
-      new_word_1: '',
-      new_word_2: '',
-      new_word_1_id: uuidv4(),
-      new_word_2_id: uuidv4(),
-      previous_word_id: wordId,
-      created_at: now,
-      updated_at: now,
-      game_id: gameId
-    });
-  }
+  const relatedItems = relatedWords(wordId, gameId, user.user_name, [new_1, new_2].filter(Boolean), now);
+  const new_1_uuid = new_1 ? relatedItems[0].word_id : uuidv4();
+  const new_2_uuid = new_2 ? relatedItems[relatedItems.length - 1].word_id : uuidv4();
 
   const item = {
     word_id: wordId,
@@ -475,20 +493,7 @@ async function handleCreateWord(event) {
     updated_at: now,
     game_id: gameId
   };
-  const claimTargets = new Map([[wordText, wordId]]);
-  relatedItems.forEach((relatedItem) => {
-    if (!claimTargets.has(relatedItem.word)) claimTargets.set(relatedItem.word, relatedItem.word_id);
-  });
-  const nameClaims = [...claimTargets].map(([word, targetWordId]) => ({
-    targetWordId,
-    item: {
-      word_id: `__word_claim__${gameId}::${word}`,
-      word,
-      game_id: gameId,
-      record_type: 'word_claim',
-      target_word_id: targetWordId
-    }
-  }));
+  const nameClaims = wordClaims(gameId, [item, ...relatedItems]);
   try {
     await createWord(item, relatedItems, nameClaims);
   } catch (err) {
@@ -508,8 +513,8 @@ async function handleUpdateWord(event) {
   if (!wordId) return error('word_id is required', 400);
   const existing = await getWord(wordId);
   if (!existing) return error('Word not found', 404);
-  if (existing.user_name !== user.user_name) return error('Forbidden', 403);
-  const result = await saveDefinition(existing, body.definition || '');
+  const result = await saveDefinition(existing, body, user);
+  if (result.error) return result.error;
   return finishWordSave(result.word, result.firstDefinition);
 }
 
@@ -534,7 +539,8 @@ async function handleGetProfile(event) {
   const isOwnAdmin = user && user.user_name === profile.user_name && profile.admin === true;
   const game = isOwnAdmin ? await getGame(gameId) : null;
   const admin = isOwnAdmin ? { game: game ? { game_id: game.game_id, name: game.name || game.game_id, current_letter: game.current_letter || 'A', completed: game.completed === true } : null } : undefined;
-  const response = success({ profile: { user_name: profile.user_name, researcher_name, researcher_bio, created_at: profile.created_at, updated_at: profile.updated_at, ...ownEmail }, words: authoredWords, ...(admin && { admin }) });
+  const completedOrOriginal = authoredWords.filter((word) => !word.previous_word_id || hasDefinition(word.definition));
+  const response = success({ profile: { user_name: profile.user_name, researcher_name, researcher_bio, created_at: profile.created_at, updated_at: profile.updated_at, ...ownEmail }, words: completedOrOriginal, ...(admin && { admin }) });
   response.headers['Cache-Control'] = 'no-store';
   return response;
 }

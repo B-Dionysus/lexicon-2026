@@ -3,6 +3,40 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
 
+test('home links return to the current game, including game IDs requiring encoding', async (t) => {
+  const originalWindow = global.window;
+  const originalDocument = global.document;
+  t.after(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+  });
+  const links = [{ href: '' }, { href: '' }];
+  const listeners = {};
+  global.window = { location: { origin: 'https://example.test', search: '?game_id=game%20%26%20one' } };
+  global.document = {
+    addEventListener(event, listener) { (listeners[event] ||= []).push(listener); },
+    querySelectorAll(selector) {
+      assert.equal(selector, '[data-game-home]');
+      return links;
+    }
+  };
+  const publicDir = path.join(__dirname, '..', 'public');
+  const source = await readFile(path.join(publicDir, 'frontendUtils.js'), 'utf8');
+  const url = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+  const { initGameHomeLinks } = await import(url);
+  assert.ok(listeners.DOMContentLoaded.includes(initGameHomeLinks));
+  initGameHomeLinks();
+  assert.deepEqual(links.map((link) => link.href), ['/index.html?game_id=game+%26+one', '/index.html?game_id=game+%26+one']);
+  window.location.search = '';
+  initGameHomeLinks();
+  assert.equal(links[0].href, '/index.html');
+
+  for (const [file, count] of [['new-definition.html', 2], ['defined-word.html', 1], ['editProfile.html', 1]]) {
+    const html = await readFile(path.join(publicDir, file), 'utf8');
+    assert.equal((html.match(/data-game-home/g) || []).length, count);
+  }
+});
+
 test('word cards link truncated definitions to the full word in the current game', async (t) => {
   const originalWindow = global.window;
   const originalDocument = global.document;
