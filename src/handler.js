@@ -23,7 +23,7 @@ const {
   error
 } = require('./lib/utils');
 const { createDataAccess } = require('./lib/dataAccess');
-const { normalizeEmail, getEmailPreferences, sendWelcome, welcomeEmail, roundEmail, wordEmail } = require('./lib/email');
+const { normalizeEmail, getEmailPreferences, sendWelcome, welcomeEmail, roundEmail, wordEmail, loginLinkEmail } = require('./lib/email');
 
 function createDynamoDbAdapter(documentClient) {
   return {
@@ -295,6 +295,52 @@ async function handleLogin(event) {
   if (!valid) return error('Invalid username or password', 401);
   const token = jwt.sign({ user_name }, JWT_SECRET, { expiresIn: '7d' });
   return success({ token, profile: { user_name, researcher_name: profile.researcher_name, researcher_bio: profile.researcher_bio, created_at: profile.created_at, updated_at: profile.updated_at } });
+}
+
+async function handleRequestLoginLink(event) {
+  const body = extractBody(event);
+  const { email: emailInput } = body;
+  if (!emailInput) return error('Email is required', 400);
+  const email = normalizeEmail(emailInput);
+  if (email === null) return error('Invalid email address', 400);
+  
+  const profiles = await dynamodb.query({
+    TableName: TABLE_PROFILES,
+    IndexName: 'email-index',
+    KeyConditionExpression: '#email = :email',
+    ExpressionAttributeNames: { '#email': 'email' },
+    ExpressionAttributeValues: { ':email': email }
+  }).promise();
+  
+  const profile = profiles.Items?.[0];
+  if (!profile) return error('No account found with that email address', 404);
+  if (!profile.email) return error('This account does not have an email on file', 400);
+  
+  const loginUuid = uuidv4();
+  await dataAccess.updateProfile(profile.user_name, { login_uuid: loginUuid });
+  
+  try {
+    await loginLinkEmail.send(email, loginUuid);
+    return success({ message: 'Login link sent to email' });
+  } catch (err) {
+    console.error('[EMAIL] Login link email could not be sent:', err.name);
+    return error('Could not send login email. Please try again.', 500);
+  }
+}
+
+async function handleVerifyLoginLink(event) {
+  const body = extractBody(event);
+  const { login_uuid } = body;
+  if (!login_uuid) return error('Login link is invalid', 400);
+  
+  const profile = await dataAccess.getProfileByLoginUuid(login_uuid);
+  if (!profile) return error('Login link is invalid or expired', 401);
+  
+  const token = jwt.sign({ user_name: profile.user_name }, JWT_SECRET, { expiresIn: '7d' });
+  
+  await dataAccess.updateProfile(profile.user_name, { login_uuid: '' });
+  
+  return success({ token, profile: { user_name: profile.user_name, researcher_name: profile.researcher_name, researcher_bio: profile.researcher_bio, created_at: profile.created_at, updated_at: profile.updated_at } });
 }
 
 async function handleGetWords(event) {
@@ -611,6 +657,12 @@ async function route(event) {
   if (method === 'POST' && path === '/login') {
     return handleLogin(event);
   }
+  if (method === 'POST' && path === '/login/request-link') {
+    return handleRequestLoginLink(event);
+  }
+  if (method === 'POST' && path === '/login/verify-link') {
+    return handleVerifyLoginLink(event);
+  }
   if (method === 'POST' && path === '/admin/round') {
     return handleEndRound(event);
   }
@@ -639,6 +691,8 @@ exports.handler = async (event) => {
 
 exports.handleSignup = handleSignup;
 exports.handleLogin = handleLogin;
+exports.handleRequestLoginLink = handleRequestLoginLink;
+exports.handleVerifyLoginLink = handleVerifyLoginLink;
 exports.handleGetWords = handleGetWords;
 exports.handleGetWord = handleGetWord;
 exports.handleCreateWord = handleCreateWord;
@@ -654,6 +708,7 @@ exports.__test__ = {
   welcomeEmail,
   roundEmail,
   wordEmail,
+  loginLinkEmail,
   clearWordListCache,
   invalidateWordListCache,
   wordListCache

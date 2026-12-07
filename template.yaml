@@ -112,9 +112,26 @@ Resources:
       AttributeDefinitions:
         - AttributeName: user_name
           AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: login_uuid
+          AttributeType: S
       KeySchema:
         - AttributeName: user_name
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: login_uuid-index
+          KeySchema:
+            - AttributeName: login_uuid
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
 
   ResearchersTable:
     Type: AWS::DynamoDB::Table

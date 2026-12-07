@@ -13,11 +13,24 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
     const result = await dynamodb.get({
       TableName: tables.profiles,
       Key: { user_name: userName },
-      ProjectionExpression: 'user_name,researcher_name,researcher_bio,#email,notify_word_created,notify_round_complete,password_hash,created_at,updated_at,game_id,#admin',
+      ProjectionExpression: 'user_name,researcher_name,researcher_bio,#email,notify_word_created,notify_round_complete,password_hash,login_uuid,created_at,updated_at,game_id,#admin',
       ExpressionAttributeNames: { '#email': 'email', '#admin': 'admin' },
       ConsistentRead: true
     }).promise();
     return result.Item || null;
+  }
+
+  async function getProfileByLoginUuid(loginUuid) {
+    if (!loginUuid) return null;
+    log('dataAccess.getProfileByLoginUuid', loginUuid);
+    const result = await dynamodb.query({
+      TableName: tables.profiles,
+      IndexName: 'login_uuid-index',
+      KeyConditionExpression: 'login_uuid = :loginUuid',
+      ExpressionAttributeValues: { ':loginUuid': loginUuid },
+      ConsistentRead: true
+    }).promise();
+    return result.Items?.[0] || null;
   }
 
   async function getProfilesByUserNames(userNames) {
@@ -340,6 +353,7 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
 
   return {
     getProfile,
+    getProfileByLoginUuid,
     getProfilesByUserNames,
     listWordsByGame,
     listWordsByName,

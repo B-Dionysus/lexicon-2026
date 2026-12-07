@@ -101,8 +101,32 @@ Deployment has two independent parts. Run whichever matches what you changed:
 | `src/`, `template.yaml` (backend) | [Backend](#backend-lambda-api-and-tables) |
 | `public/` (static site) | [Frontend](#frontend-static-site) |
 
-Install the AWS and SAM CLIs and authenticate the `lexicon` AWS profile. Run
-`aws sso login --profile lexicon --use-device-code` if the profile uses IAM Identity Center.
+Install the AWS and SAM CLIs and authenticate the `lexicon` AWS profile.
+
+### Setting up the AWS profile with SSO
+
+If this is your first time setting up Lexicon on this device, configure the
+`lexicon` AWS profile with AWS IAM Identity Center (SSO):
+
+```bash
+aws configure sso --profile lexicon
+```
+
+This will prompt you for:
+- **SSO session name**: `lexicon` (or any name you prefer)
+- **SSO start URL**: The organization's IAM Identity Center start URL
+- **SSO region**: `us-east-1` (or the appropriate region)
+- **CLI default client Region**: `us-east-1`
+- **CLI default output format**: `json` (or your preference)
+
+After configuration, log in to authorize the profile:
+
+```bash
+aws sso login --profile lexicon
+```
+
+This opens your browser for authentication. Once authorized, the AWS CLI
+commands below will use the `lexicon` profile automatically.
 
 ### Backend (Lambda, API and tables)
 

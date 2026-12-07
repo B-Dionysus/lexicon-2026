@@ -162,6 +162,24 @@ const wordEmail = {
   }
 };
 
+const loginLinkEmail = {
+  async send(address, loginUuid) {
+    if (!process.env.EMAIL_FROM) throw new Error('EMAIL_FROM is not configured');
+    if (!process.env.SITE_URL) throw new Error('SITE_URL is not configured');
+    const loginUrl = new URL('/login.html', process.env.SITE_URL);
+    loginUrl.searchParams.set('login_uuid', loginUuid);
+    const body = formatEmailBody(`Click the link below to log in to Lexicon 2026:\n${loginUrl}\n\nIf you did not request this link, you can safely ignore this email.\n\nThe Lexicon team`);
+    await client.send(new SendEmailCommand({
+      Source: process.env.EMAIL_FROM,
+      Destination: { ToAddresses: [address] },
+      Message: {
+        Subject: { Data: 'Your Lexicon 2026 Login Link', Charset: 'UTF-8' },
+        Body: { Text: { Data: body.text, Charset: 'UTF-8' }, Html: { Data: body.html, Charset: 'UTF-8' } }
+      }
+    }));
+  }
+};
+
 function normalizeEmail(value) {
   if (value === undefined) return undefined;
   if (typeof value !== 'string') return null;
@@ -192,4 +210,4 @@ async function sendWelcome(email, preferences) {
   }
 }
 
-module.exports = { normalizeEmail, getEmailPreferences, sendWelcome, welcomeEmail, roundEmail, wordEmail };
+module.exports = { normalizeEmail, getEmailPreferences, sendWelcome, welcomeEmail, roundEmail, wordEmail, loginLinkEmail };
