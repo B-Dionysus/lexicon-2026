@@ -119,14 +119,17 @@ This will prompt you for:
 - **CLI default client Region**: `us-east-1`
 - **CLI default output format**: `json` (or your preference)
 
-After configuration, log in to authorize the profile:
+After configuration, log in to authorize the profile. Use `--use-device-code` if
+you're on a device without a browser (e.g., over SSH):
 
 ```bash
 aws sso login --profile lexicon
+aws sso login --profile lexicon --use-device-code
 ```
 
-This opens your browser for authentication. Once authorized, the AWS CLI
-commands below will use the `lexicon` profile automatically.
+This opens your browser for authentication (or displays a device code if using
+`--use-device-code`). Once authorized, the AWS CLI commands below will use the
+`lexicon` profile automatically.
 
 ### Backend (Lambda, API and tables)
 
