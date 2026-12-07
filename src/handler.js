@@ -317,7 +317,8 @@ async function handleRequestLoginLink(event) {
   if (!profile.email) return error('This account does not have an email on file', 400);
   
   const loginUuid = uuidv4();
-  await dataAccess.updateProfile(profile.user_name, { login_uuid: loginUuid });
+  const loginUuidCreatedAt = new Date().toISOString();
+  await dataAccess.updateProfile(profile.user_name, { login_uuid: loginUuid, login_uuid_created_at: loginUuidCreatedAt });
   
   try {
     await loginLinkEmail.send(email, loginUuid);
@@ -336,9 +337,17 @@ async function handleVerifyLoginLink(event) {
   const profile = await dataAccess.getProfileByLoginUuid(login_uuid);
   if (!profile) return error('Login link is invalid or expired', 401);
   
+  // Check if login link has expired (15 minute TTL)
+  const createdAt = new Date(profile.login_uuid_created_at);
+  const expiresAt = new Date(createdAt.getTime() + 15 * 60 * 1000);
+  if (new Date() > expiresAt) {
+    await dataAccess.updateProfile(profile.user_name, { login_uuid: undefined, login_uuid_created_at: undefined });
+    return error('Login link is invalid or expired', 401);
+  }
+  
   const token = jwt.sign({ user_name: profile.user_name }, JWT_SECRET, { expiresIn: '7d' });
   
-  await dataAccess.updateProfile(profile.user_name, { login_uuid: undefined });
+  await dataAccess.updateProfile(profile.user_name, { login_uuid: undefined, login_uuid_created_at: undefined });
   
   return success({ token, profile: { user_name: profile.user_name, researcher_name: profile.researcher_name, researcher_bio: profile.researcher_bio, created_at: profile.created_at, updated_at: profile.updated_at } });
 }

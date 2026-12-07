@@ -58,6 +58,7 @@ test('email login requests and verification', async (suite) => {
     let sentUuid = null;
     let updatedUserName = null;
     let updatedUuid = null;
+    let updatedTimestamp = null;
     
     handlerModule.__test__.dynamodb.query = () => ({
       promise: async () => ({
@@ -71,6 +72,7 @@ test('email login requests and verification', async (suite) => {
     handlerModule.__test__.dataAccess.updateProfile = async (userName, updates) => {
       updatedUserName = userName;
       updatedUuid = updates.login_uuid;
+      updatedTimestamp = updates.login_uuid_created_at;
     };
     
     handlerModule.__test__.loginLinkEmail.send = async (email, uuid) => {
@@ -93,6 +95,7 @@ test('email login requests and verification', async (suite) => {
     assert.strictEqual(updatedUserName, 'testuser');
     assert.strictEqual(sentUuid, updatedUuid);
     assert(typeof sentUuid === 'string' && sentUuid.length > 0);
+    assert(typeof updatedTimestamp === 'string' && updatedTimestamp.includes('T'));
   });
 
   suite.test('verify login link rejects missing uuid', async () => {
@@ -158,6 +161,43 @@ test('email login requests and verification', async (suite) => {
     assert.strictEqual(body.profile.user_name, 'testuser');
     assert.strictEqual(clearedUserName, 'testuser');
     assert.strictEqual(clearedUuid, undefined);
+  });
+
+  suite.test('verify login link rejects expired uuid (older than 15 minutes)', async () => {
+    const originalGetProfileByLoginUuid = handlerModule.__test__.dataAccess.getProfileByLoginUuid;
+    const originalUpdateProfile = handlerModule.__test__.dataAccess.updateProfile;
+    
+    let clearedUserName = null;
+    
+    // Create a timestamp 16 minutes ago
+    const expiredTime = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+    
+    handlerModule.__test__.dataAccess.getProfileByLoginUuid = async () => ({
+      user_name: 'testuser',
+      researcher_name: 'Test Researcher',
+      researcher_bio: 'Bio',
+      created_at: '2026-12-07T00:00:00Z',
+      updated_at: '2026-12-07T00:00:00Z',
+      login_uuid_created_at: expiredTime
+    });
+    
+    handlerModule.__test__.dataAccess.updateProfile = async (userName, updates) => {
+      clearedUserName = userName;
+    };
+    
+    const response = await handlerModule.handleVerifyLoginLink({
+      httpMethod: 'POST',
+      body: JSON.stringify({ login_uuid: 'old-uuid-string' })
+    });
+    
+    // Restore originals
+    handlerModule.__test__.dataAccess.getProfileByLoginUuid = originalGetProfileByLoginUuid;
+    handlerModule.__test__.dataAccess.updateProfile = originalUpdateProfile;
+    
+    assert.strictEqual(response.statusCode, 401);
+    const body = JSON.parse(response.body);
+    assert(body.error.includes('invalid or expired'));
+    assert.strictEqual(clearedUserName, 'testuser');
   });
 
   suite.test('login link email format is valid', async () => {
