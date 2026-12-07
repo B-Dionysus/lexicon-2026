@@ -27,8 +27,7 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
       TableName: tables.profiles,
       IndexName: 'login_uuid-index',
       KeyConditionExpression: 'login_uuid = :loginUuid',
-      ExpressionAttributeValues: { ':loginUuid': loginUuid },
-      ConsistentRead: true
+      ExpressionAttributeValues: { ':loginUuid': loginUuid }
     }).promise();
     return result.Items?.[0] || null;
   }
