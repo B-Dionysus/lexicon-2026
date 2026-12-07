@@ -5,7 +5,7 @@ REGION="${AWS_REGION:-us-east-1}"
 STACK_NAME="lexicon-2026"
 BUCKET_NAME="lexicon-2026-deployments"
 BUILD_DIR=".aws-sam/lexicon-build"
-CONFIG_FILE="$(mktemp --suffix=.toml)"
+CONFIG_FILE="$(mktemp -t lexicon-config.XXXXXX).toml"
 trap 'rm -f "$CONFIG_FILE"' EXIT
 printf 'version = 0.1\n' > "$CONFIG_FILE"
 
