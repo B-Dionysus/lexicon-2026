@@ -295,17 +295,35 @@ function createDataAccess({ dynamodb, tables, logger = () => {} }) {
   }
 
   async function updateProfile(userName, updates) {
-    const updateExpression = Object.keys(updates).map((key) => `#${key} = :${key}`).join(', ');
+    const setKeys = Object.keys(updates).filter(key => updates[key] !== undefined);
+    const removeKeys = Object.keys(updates).filter(key => updates[key] === undefined);
+    
+    let updateExpression = '';
+    if (setKeys.length > 0) {
+      updateExpression += `SET ${setKeys.map((key) => `#${key} = :${key}`).join(', ')}`;
+    }
+    if (removeKeys.length > 0) {
+      if (updateExpression) updateExpression += ' ';
+      updateExpression += `REMOVE ${removeKeys.map((key) => `#${key}`).join(', ')}`;
+    }
+    
     const expressionAttributeNames = Object.keys(updates).reduce((acc, key) => ({ ...acc, [`#${key}`]: key }), {});
-    const expressionAttributeValues = Object.keys(updates).reduce((acc, key) => ({ ...acc, [`:${key}`]: updates[key] }), {});
+    const expressionAttributeValues = setKeys.length > 0 
+      ? setKeys.reduce((acc, key) => ({ ...acc, [`:${key}`]: updates[key] }), {})
+      : {};
+    
     const params = {
       TableName: tables.profiles,
       Key: { user_name: userName },
-      UpdateExpression: `SET ${updateExpression}`,
+      UpdateExpression: updateExpression,
       ExpressionAttributeNames: expressionAttributeNames,
-      ExpressionAttributeValues: expressionAttributeValues,
       ReturnValues: 'ALL_NEW'
     };
+    
+    if (Object.keys(expressionAttributeValues).length > 0) {
+      params.ExpressionAttributeValues = expressionAttributeValues;
+    }
+    
     log('dataAccess.updateProfile', userName);
     await dynamodb.update(params).promise();
   }

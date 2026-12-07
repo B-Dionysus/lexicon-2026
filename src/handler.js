@@ -338,7 +338,7 @@ async function handleVerifyLoginLink(event) {
   
   const token = jwt.sign({ user_name: profile.user_name }, JWT_SECRET, { expiresIn: '7d' });
   
-  await dataAccess.updateProfile(profile.user_name, { login_uuid: null });
+  await dataAccess.updateProfile(profile.user_name, { login_uuid: undefined });
   
   return success({ token, profile: { user_name: profile.user_name, researcher_name: profile.researcher_name, researcher_bio: profile.researcher_bio, created_at: profile.created_at, updated_at: profile.updated_at } });
 }
